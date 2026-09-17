@@ -165,7 +165,7 @@ await db.delete(); // Delete database
   };
 
   pragma?: {
-    journal_mode?: 'WAL' | ...;      // Default: 'WAL'
+    journal_mode?: 'WAL' | ...;      // Default: 'DELETE'
     synchronous?: 'NORMAL' | ...;    // Default: 'NORMAL'
     temp_store?: 'MEMORY' | ...;     // Default: 'MEMORY'
     cache_size?: number;

@@ -65,7 +65,7 @@ interface SQLiteWASMConfig {
 		};
 	};
 	pragma?: {
-		journal_mode?: JournalMode; // Default: 'WAL'
+		journal_mode?: JournalMode; // Default: 'DELETE'
 		synchronous?: SynchronousMode; // Default: 'NORMAL'
 		temp_store?: TempStoreMode; // Default: 'MEMORY'
 		cache_size?: number;
