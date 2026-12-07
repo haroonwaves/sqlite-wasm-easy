@@ -97,20 +97,27 @@ Execute a `SELECT` query and return an array of results.
 
 Execute a statement (e.g., `INSERT`, `UPDATE`) and return `{ lastInsertRowId, changes }`.
 
-### `transaction(callback)`
+### `transaction<T>(callback)`
 
-Run multiple operations in a transaction. Automatically handles `BEGIN`, `COMMIT`, and `ROLLBACK`.
+Run multiple operations in a serialized, exclusive transaction and optionally return a value.
+Automatically handles `BEGIN IMMEDIATE`, `COMMIT`, and `ROLLBACK`.
 
 ```typescript
-await db.transaction(async (tx) => {
-	await tx.run('INSERT INTO log (action) VALUES (?)', ['update_start']);
-	await tx.run('UPDATE users SET name = ? WHERE id = ?', ['Bob', 1]);
+const newUserId = await db.transaction(async (tx) => {
+	const result = await tx.table('users').run('INSERT INTO $ (name) VALUES (?)', ['Bob']);
+	await tx.run('INSERT INTO log (action) VALUES (?)', ['user_created']);
+	return result.lastInsertRowId;
 });
 ```
 
-### `export() / import()`
+### `export() / import(filename, data)`
 
-Export the entire database as a `Uint8Array` or import one from memory.
+Export the entire database as a `Uint8Array` or import one from a `Uint8Array` (supported across
+`opfs`, `opfs-sahpool`, and `memory`).
+
+### `close() / delete()`
+
+Close the database connection and terminate the worker, or delete the database from storage.
 
 ## Type Reference
 
@@ -134,13 +141,20 @@ interface SQLiteWASMConfig {
 		journal_mode?: 'DELETE' | 'TRUNCATE' | 'PERSIST' | 'MEMORY' | 'WAL' | 'OFF'; // Default: 'WAL'
 		synchronous?: 'OFF' | 'NORMAL' | 'FULL' | 'EXTRA'; // Default: 'NORMAL'
 		temp_store?: 'DEFAULT' | 'FILE' | 'MEMORY'; // Default: 'MEMORY'
+		cache_size?: number; // Default: undefined (not set)
+		page_size?: number; // Default: undefined (not set)
 		foreign_keys?: 'ON' | 'OFF'; // Default: undefined (not set)
+		[key: string]: string | number | boolean | undefined; // Any custom PRAGMA
+	};
+	worker?: {
+		path?: string; // Custom module worker URL/path
 	};
 	logging?: {
 		filterSqlTrace?: boolean; // Default: true
 		print?: (message: string) => void; // Default: console.log
 		printErr?: (message: string) => void; // Default: console.error
 	};
+	autoParseJson?: boolean; // Default: false
 }
 ```
 

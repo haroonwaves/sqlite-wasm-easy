@@ -5,6 +5,8 @@
 
 export { SQLiteWASM } from './core/database';
 export type {
+	SqlValue,
+	SqlParams,
 	SQLiteWASMConfig,
 	VFSConfig,
 	VFSType,

@@ -1,43 +1,119 @@
-import type { WorkerMessage, WorkerResponse, SQLiteWASMConfig } from '../types/index';
+import type { WorkerMessage, WorkerResponse, SQLiteWASMConfig, SqlParams } from '../types/index';
 
 let sqlite3InitModule: any = null;
 let sqlite3: any = null;
 let PoolUtil: any = null;
 let db: any = null;
 let currentConfig: SQLiteWASMConfig | null = null;
+let restoreConsoleFns: (() => void) | null = null;
 
-async function initDatabase(config: SQLiteWASMConfig) {
+const PRAGMA_KEY_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+const PRAGMA_STRING_VALUE_RE = /^[a-zA-Z0-9_-]+$/;
+
+function normalizePoolPath(filename: string): string {
+	return new URL(filename, 'file://localhost/').pathname;
+}
+
+function isSqlTraceMessage(message: string): boolean {
+	return message.includes('SQL TRACE') || message.includes('TRACE #');
+}
+
+function formatPragmaValue(key: string, value: string | number | boolean): string {
+	if (typeof value === 'boolean') return value ? 'ON' : 'OFF';
+	if (typeof value === 'number') {
+		if (!Number.isFinite(value)) throw new Error(`Invalid PRAGMA number value for ${key}`);
+		return String(value);
+	}
+	if (typeof value === 'string' && PRAGMA_STRING_VALUE_RE.test(value)) {
+		return value;
+	}
+	throw new Error(`Invalid PRAGMA value for ${key}`);
+}
+
+function validateSqliteBytes(data: Uint8Array): void {
+	if (!(data instanceof Uint8Array)) {
+		throw new Error('Import data must be a Uint8Array');
+	}
+	if (data.byteLength < 512 || data.byteLength % 512 !== 0) {
+		throw new Error('Invalid SQLite database size');
+	}
+	const magic = 'SQLite format 3';
+	for (let i = 0; i < magic.length; i++) {
+		if (data[i] !== magic.charCodeAt(i)) {
+			throw new Error('Input does not contain a valid SQLite database header');
+		}
+	}
+}
+
+async function removeOpfsFile(filename: string): Promise<void> {
+	if (!navigator?.storage?.getDirectory) return;
+	const parts = normalizePoolPath(filename).split('/').filter(Boolean);
+	const baseName = parts.pop();
+	if (!baseName) return;
+
+	let dir = await navigator.storage.getDirectory();
+	for (const part of parts) {
+		try {
+			dir = await dir.getDirectoryHandle(part);
+		} catch {
+			return;
+		}
+	}
+
+	const suffixes = ['', '-wal', '-shm', '-journal'];
+	await Promise.all(
+		suffixes.map((suffix) => dir.removeEntry(`${baseName}${suffix}`).catch(() => {}))
+	);
+}
+
+async function initDatabase(config: SQLiteWASMConfig, forwardLogs = false) {
 	currentConfig = config;
+
+	// Restore any prior console wrapper before re-initializing
+	restoreConsoleFns?.();
+	restoreConsoleFns = null;
 
 	// Import SQLite WASM
 	sqlite3InitModule = await import('@sqlite.org/sqlite-wasm');
 
-	// Setup console filtering if enabled
-	if (config.logging?.filterSqlTrace) {
-		const originalLog = console.log; // eslint-disable-line no-console
-		const originalError = console.error;
+	// eslint-disable-next-line no-console
+	const originalLog = console.log;
+	const originalWarn = console.warn;
+	const originalError = console.error;
+	const filterSqlTrace = Boolean(config.logging?.filterSqlTrace);
 
+	const emitLog = (level: 'log' | 'error', args: unknown[], isWarn = false) => {
+		const message = args.map((arg) => (typeof arg === 'string' ? arg : String(arg))).join(' ');
+		if (filterSqlTrace && isSqlTraceMessage(message)) return;
+
+		if (forwardLogs) {
+			self.postMessage({ id: '__log__', status: 'log', level, message } satisfies WorkerResponse);
+		} else if (isWarn) {
+			originalWarn(...args);
+		} else if (level === 'error') {
+			originalError(...args);
+		} else {
+			originalLog(...args);
+		}
+	};
+
+	if (filterSqlTrace || forwardLogs) {
 		// eslint-disable-next-line no-console
-		console.log = (...args) => {
-			const message = args.join(' ');
-			if (!message.includes('SQL TRACE') && !message.includes('TRACE #')) {
-				originalLog(...args);
-			}
-		};
-
-		console.error = (...args) => {
-			const message = args.join(' ');
-			if (!message.includes('SQL TRACE') && !message.includes('TRACE #')) {
-				originalError(...args);
-			}
+		console.log = (...args: unknown[]) => emitLog('log', args);
+		console.warn = (...args: unknown[]) => emitLog('error', args, true);
+		console.error = (...args: unknown[]) => emitLog('error', args);
+		restoreConsoleFns = () => {
+			// eslint-disable-next-line no-console
+			console.log = originalLog;
+			console.warn = originalWarn;
+			console.error = originalError;
 		};
 	}
 
-	// Initialize SQLite3 (use defaults for print/printErr since functions can't be sent via postMessage)
+	// Initialize SQLite3
 	sqlite3 = await sqlite3InitModule.default({
-		// eslint-disable-next-line no-console
-		print: console.log,
-		printErr: console.error,
+		print: (msg: string) => emitLog('log', [msg]),
+		printErr: (msg: string) => emitLog('error', [msg]),
 	});
 
 	// Setup VFS based on configuration
@@ -57,6 +133,24 @@ async function initDatabase(config: SQLiteWASMConfig) {
 		PoolUtil = null;
 	} else {
 		throw new Error(`Unsupported VFS type: ${vfsType}`);
+	}
+}
+
+async function applyPragmas(pragmaConfig: SQLiteWASMConfig['pragma']): Promise<void> {
+	if (!pragmaConfig) return;
+
+	// Apply page_size before other PRAGMAs such as journal_mode
+	const entries = Object.entries(pragmaConfig).sort(([a], [b]) =>
+		a === 'page_size' ? -1 : b === 'page_size' ? 1 : 0
+	);
+
+	for (const [key, value] of entries) {
+		if (value === undefined) continue;
+		if (!PRAGMA_KEY_RE.test(key)) {
+			throw new Error(`Invalid PRAGMA key: ${key}`);
+		}
+		const formatted = formatPragmaValue(key, value);
+		await execSQL(`PRAGMA ${key} = ${formatted}`);
 	}
 }
 
@@ -86,19 +180,12 @@ async function openDatabase(filename: string) {
 		db = new sqlite3.oo1.OpfsDb(filename, 'c');
 	}
 
-	// Apply PRAGMA settings
-	if (currentConfig?.pragma) {
-		for (const [key, value] of Object.entries(currentConfig.pragma)) {
-			if (value !== undefined) {
-				await execSQL(`PRAGMA ${key} = ${value}`);
-			}
-		}
-	}
+	await applyPragmas(currentConfig?.pragma);
 }
 
-async function closeDatabase() {
-	if (!db) throw new Error('Database not opened');
-	await db.close();
+function resetWorkerState(): void {
+	restoreConsoleFns?.();
+	restoreConsoleFns = null;
 	db = null;
 	PoolUtil = null;
 	sqlite3 = null;
@@ -106,7 +193,13 @@ async function closeDatabase() {
 	currentConfig = null;
 }
 
-async function execSQL(sql: string, params: unknown[] = []): Promise<void> {
+async function closeDatabase() {
+	if (!db) throw new Error('Database not opened');
+	await db.close();
+	resetWorkerState();
+}
+
+async function execSQL(sql: string, params?: SqlParams): Promise<void> {
 	if (!db) throw new Error('Database not opened');
 
 	await db.exec({
@@ -116,9 +209,10 @@ async function execSQL(sql: string, params: unknown[] = []): Promise<void> {
 	});
 }
 
-async function querySQL<T = any>(sql: string, params: unknown[] = []): Promise<T[]> {
+async function querySQL<T = any>(sql: string, params?: SqlParams): Promise<T[]> {
 	if (!db) throw new Error('Database not opened');
 
+	const autoParseJson = Boolean(currentConfig?.autoParseJson);
 	const results: T[] = [];
 	await db.exec({
 		sql,
@@ -130,8 +224,11 @@ async function querySQL<T = any>(sql: string, params: unknown[] = []): Promise<T
 
 			for (let i = 0; i < columns.length; i++) {
 				const value = row[i];
-				// Auto-parse JSON if it looks like JSON
-				if (typeof value === 'string' && (value.startsWith('{') || value.startsWith('['))) {
+				if (
+					autoParseJson &&
+					typeof value === 'string' &&
+					(value.startsWith('{') || value.startsWith('['))
+				) {
 					try {
 						rowObject[columns[i]] = JSON.parse(value);
 					} catch {
@@ -151,7 +248,7 @@ async function querySQL<T = any>(sql: string, params: unknown[] = []): Promise<T
 
 async function runSQL(
 	sql: string,
-	params: unknown[] = []
+	params?: SqlParams
 ): Promise<{ lastInsertRowId?: number; changes?: number }> {
 	if (!db) throw new Error('Database not opened');
 
@@ -163,7 +260,7 @@ async function runSQL(
 
 	// Get last insert row ID and changes - explicitly convert to primitives
 	// to ensure serializability via postMessage
-	const changesCount = Number(db.changes) || 0;
+	const changesCount = Number(db.changes()) || 0;
 	const lastInsertRowId =
 		changesCount > 0 ? Number(db.selectValue('SELECT last_insert_rowid()')) : undefined;
 
@@ -171,41 +268,95 @@ async function runSQL(
 }
 
 async function exportDatabase(): Promise<Uint8Array> {
-	if (!PoolUtil?.exportFile) {
-		throw new Error('Export not supported for this VFS type');
-	}
-
-	const data = await PoolUtil.exportFile(`/${currentConfig?.filename}`);
-	return data;
+	if (!db || !sqlite3) throw new Error('Database not opened');
+	return sqlite3.capi.sqlite3_js_db_export(db.pointer);
 }
 
 async function importDatabase(filename: string, data: Uint8Array): Promise<void> {
-	if (!PoolUtil?.importDb) {
-		throw new Error('Import not supported for this VFS type');
+	if (!sqlite3) throw new Error('SQLite not initialized');
+	validateSqliteBytes(data);
+
+	const vfsType = currentConfig?.vfs?.type || 'opfs';
+
+	if (vfsType === 'memory') {
+		if (!db) throw new Error('Database not opened');
+		const pMem = sqlite3.wasm.allocFromTypedArray(data);
+		const flags =
+			sqlite3.capi.SQLITE_DESERIALIZE_FREEONCLOSE | sqlite3.capi.SQLITE_DESERIALIZE_RESIZEABLE;
+		const rc = sqlite3.capi.sqlite3_deserialize(
+			db.pointer,
+			'main',
+			pMem,
+			data.byteLength,
+			data.byteLength,
+			flags
+		);
+		if (rc) {
+			sqlite3.wasm.dealloc(pMem);
+			throw new Error(`Failed to import database: ${sqlite3.capi.sqlite3_js_rc_str(rc)}`);
+		}
+		await applyPragmas(currentConfig?.pragma);
+		return;
 	}
 
-	await PoolUtil.importDb(filename, data);
-}
-
-async function deleteDatabase(): Promise<void> {
 	if (db) {
 		await db.close();
 		db = null;
 	}
 
-	if (PoolUtil?.wipeFiles) {
-		await PoolUtil.wipeFiles();
+	if (vfsType === 'opfs-sahpool') {
+		if (!PoolUtil?.importDb) {
+			throw new Error('OPFS SAH Pool VFS is not initialized');
+		}
+		const poolPath = normalizePoolPath(filename);
+		await PoolUtil.importDb(poolPath, data);
+	} else if (vfsType === 'opfs') {
+		if (typeof sqlite3.oo1?.OpfsDb?.importDb !== 'function') {
+			throw new Error('OPFS VFS is not available for import');
+		}
+		await sqlite3.oo1.OpfsDb.importDb(filename, data);
+	} else {
+		throw new Error(`Import not supported for VFS type: ${vfsType}`);
 	}
+
+	if (currentConfig) {
+		currentConfig.filename = filename;
+	}
+	await openDatabase(filename);
+}
+
+async function deleteDatabase(): Promise<void> {
+	const vfsType = currentConfig?.vfs?.type || 'opfs';
+	const targetFilename = currentConfig?.filename;
+
+	if (db) {
+		await db.close();
+		db = null;
+	}
+
+	if (targetFilename) {
+		if (vfsType === 'opfs-sahpool' && PoolUtil?.unlink) {
+			const poolPath = normalizePoolPath(targetFilename);
+			PoolUtil.unlink(poolPath);
+			PoolUtil.unlink(`${poolPath}-wal`);
+			PoolUtil.unlink(`${poolPath}-shm`);
+			PoolUtil.unlink(`${poolPath}-journal`);
+		} else if (vfsType === 'opfs') {
+			await removeOpfsFile(targetFilename);
+		}
+	}
+
+	resetWorkerState();
 }
 
 async function handleDatabaseOperation(message: WorkerMessage): Promise<WorkerResponse> {
-	const { id, operation, sql, params, config, filename, data } = message;
+	const { id, operation, sql, params, config, forwardLogs, filename, data } = message;
 
 	try {
 		switch (operation) {
 			case 'init': {
 				if (!config) throw new Error('Configuration required for init');
-				await initDatabase(config);
+				await initDatabase(config, forwardLogs);
 				return { id, status: 'ready' };
 			}
 
@@ -273,5 +424,9 @@ self.addEventListener('message', async (event: MessageEvent<WorkerMessage>) => {
 	}
 
 	const response = await handleDatabaseOperation(message);
-	self.postMessage(response);
+	if (response.status === 'success' && response.results instanceof Uint8Array) {
+		self.postMessage(response, [response.results.buffer]);
+	} else {
+		self.postMessage(response);
+	}
 });
