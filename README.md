@@ -138,9 +138,10 @@ interface SQLiteWASMConfig {
 		};
 	};
 	pragma?: {
-		journal_mode?: 'DELETE' | 'TRUNCATE' | 'PERSIST' | 'MEMORY' | 'WAL' | 'OFF'; // Default: 'WAL'
+		journal_mode?: 'DELETE' | 'TRUNCATE' | 'PERSIST' | 'MEMORY' | 'WAL' | 'OFF'; // Default: 'DELETE'
 		synchronous?: 'OFF' | 'NORMAL' | 'FULL' | 'EXTRA'; // Default: 'NORMAL'
 		temp_store?: 'DEFAULT' | 'FILE' | 'MEMORY'; // Default: 'MEMORY'
+		locking_mode?: 'NORMAL' | 'EXCLUSIVE'; // Default: undefined (auto 'EXCLUSIVE' when journal_mode is 'WAL' on OPFS)
 		cache_size?: number; // Default: undefined (not set)
 		page_size?: number; // Default: undefined (not set)
 		foreign_keys?: 'ON' | 'OFF'; // Default: undefined (not set)
