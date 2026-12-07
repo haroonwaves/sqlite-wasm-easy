@@ -139,9 +139,30 @@ async function initDatabase(config: SQLiteWASMConfig, forwardLogs = false) {
 async function applyPragmas(pragmaConfig: SQLiteWASMConfig['pragma']): Promise<void> {
 	if (!pragmaConfig) return;
 
-	// Apply page_size before other PRAGMAs such as journal_mode
-	const entries = Object.entries(pragmaConfig).sort(([a], [b]) =>
-		a === 'page_size' ? -1 : b === 'page_size' ? 1 : 0
+	const vfsType = currentConfig?.vfs?.type || 'opfs';
+	const effectivePragmas: Record<string, string | number | boolean | undefined> = {
+		...pragmaConfig,
+	};
+
+	// Browser OPFS VFSes require EXCLUSIVE locking_mode for WAL to take effect
+	if (
+		vfsType !== 'memory' &&
+		typeof effectivePragmas.journal_mode === 'string' &&
+		effectivePragmas.journal_mode.toUpperCase() === 'WAL' &&
+		effectivePragmas.locking_mode === undefined
+	) {
+		effectivePragmas.locking_mode = 'EXCLUSIVE';
+	}
+
+	const pragmaOrder = (key: string): number => {
+		if (key === 'page_size') return 0;
+		if (key === 'locking_mode') return 1;
+		return 2;
+	};
+
+	// Apply page_size and locking_mode before other PRAGMAs such as journal_mode
+	const entries = Object.entries(effectivePragmas).sort(
+		([a], [b]) => pragmaOrder(a) - pragmaOrder(b)
 	);
 
 	for (const [key, value] of entries) {

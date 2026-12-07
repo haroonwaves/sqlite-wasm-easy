@@ -29,6 +29,11 @@ export type SynchronousMode = 'OFF' | 'NORMAL' | 'FULL' | 'EXTRA';
 export type TempStoreMode = 'DEFAULT' | 'FILE' | 'MEMORY';
 
 /**
+ * PRAGMA locking_mode options
+ */
+export type LockingMode = 'NORMAL' | 'EXCLUSIVE';
+
+/**
  * Configuration for OPFS SAH Pool VFS
  */
 export interface PoolConfig {
@@ -52,6 +57,7 @@ export interface PragmaConfig {
 	journal_mode?: JournalMode;
 	synchronous?: SynchronousMode;
 	temp_store?: TempStoreMode;
+	locking_mode?: LockingMode;
 	cache_size?: number;
 	page_size?: number;
 	foreign_keys?: 'ON' | 'OFF';

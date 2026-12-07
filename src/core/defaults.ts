@@ -16,7 +16,7 @@ export const DEFAULT_VFS_CONFIG: Required<VFSConfig> = {
  * Default PRAGMA configuration
  */
 export const DEFAULT_PRAGMA_CONFIG: PragmaConfig = {
-	journal_mode: 'WAL',
+	journal_mode: 'DELETE',
 	synchronous: 'NORMAL',
 	temp_store: 'MEMORY',
 };

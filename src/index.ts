@@ -17,6 +17,7 @@ export type {
 	JournalMode,
 	SynchronousMode,
 	TempStoreMode,
+	LockingMode,
 	RunResult,
 	Transaction,
 	TypedTable,
