@@ -8,6 +8,7 @@ ignorePaths:
   - '**/*.min.*'
   - 'pnpm-lock.yaml'
 words:
+  - capi
   - COEP
   - eslint
   - haroonwaves

@@ -59,5 +59,6 @@ export function mergeConfig(userConfig: SQLiteWASMConfig): Required<SQLiteWASMCo
 			print: userConfig.logging?.print ?? DEFAULT_LOGGING_CONFIG.print,
 			printErr: userConfig.logging?.printErr ?? DEFAULT_LOGGING_CONFIG.printErr,
 		},
+		autoParseJson: userConfig.autoParseJson ?? false,
 	};
 }

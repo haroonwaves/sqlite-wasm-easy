@@ -154,8 +154,8 @@ await db.delete(); // Delete database
   filename: string;                  // Required: database filename
 
   vfs?: {
-    type?: 'opfs-sahpool'            // Default: 'opfs-sahpool'
-         | 'opfs'
+    type?: 'opfs'                    // Default: 'opfs'
+         | 'opfs-sahpool'
          | 'memory';
     poolConfig?: {
       initialCapacity?: number;      // Default: 3
